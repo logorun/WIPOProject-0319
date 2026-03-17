@@ -103,7 +103,7 @@ class ProxyManager {
         index = Math.floor(Math.random() * this.totalProxies);
         break;
         
-      case 'least-used':
+      case 'least-used': {
         // Find proxy with least usage
         let minUsage = Infinity;
         let minIndex = 0;
@@ -119,9 +119,10 @@ class ProxyManager {
         }
         index = minIndex;
         break;
+      }
         
       case 'round-robin':
-      default:
+      default: {
         // Find next available proxy (respecting cooldown)
         let attempts = 0;
         do {
@@ -135,6 +136,7 @@ class ProxyManager {
           }
         } while (attempts < this.totalProxies);
         break;
+      }
     }
     
     const port = this.portStart + index;
@@ -157,18 +159,18 @@ class ProxyManager {
   
   /**
    * Mark a proxy request as successful
-   * @param {number} index - Proxy index
+   * @param {number} _index - Proxy index (for API consistency)
    */
-  markSuccess(index) {
+  markSuccess(_index) {
     this.stats.successfulRequests++;
     this.saveState();
   }
   
   /**
    * Mark a proxy request as failed
-   * @param {number} index - Proxy index
+   * @param {number} _index - Proxy index (for API consistency)
    */
-  markFailed(index) {
+  markFailed(_index) {
     this.stats.failedRequests++;
     this.saveState();
   }

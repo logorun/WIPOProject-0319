@@ -69,6 +69,6 @@ function sleep(ms) {
     execAgent('close', 5000);
   } catch (e) {
     console.error('❌ 错误:', e.message);
-    try { execAgent('close', 5000); } catch(e2) {}
+    try { execAgent('close', 5000); } catch(e2) { /* ignore cleanup errors */ }
   }
 })();

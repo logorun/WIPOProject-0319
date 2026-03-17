@@ -344,6 +344,13 @@ const cacheDB = {
       
       if (row) {
         row.data = JSON.parse(row.data);
+        // Parse JSON fields
+        if (row.goods_services) {
+          try { row.goods_services = JSON.parse(row.goods_services); } catch (e) {}
+        }
+        if (row.renewal_history) {
+          try { row.renewal_history = JSON.parse(row.renewal_history); } catch (e) {}
+        }
         // 异步更新命中计数
         run('UPDATE cache SET hit_count = hit_count + 1 WHERE trademark = ?', [trademark])
           .catch(err => logger.debug('Failed to update hit count', { error: err.message }));
@@ -361,17 +368,65 @@ const cacheDB = {
       const expiresAt = new Date();
       expiresAt.setHours(expiresAt.getHours() + ttlHours);
 
+      // Extract extended fields if present
+      const extendedFields = {
+        image_path: data.imagePath || data.image_path || null,
+        image_url: data.imageUrl || data.image_url || null,
+        goods_services: data.goodsServices || data.goods_services ? JSON.stringify(data.goodsServices || data.goods_services) : null,
+        priority_date: data.priorityDate || data.priority_date || null,
+        priority_number: data.priorityNumber || data.priority_number || null,
+        priority_country: data.priorityCountry || data.priority_country || null,
+        trademark_type: data.trademarkType || data.trademark_type || null,
+        agent_name: data.agentName || data.agent_name || null,
+        agent_country: data.agentCountry || data.agent_country || null,
+        renewal_history: data.renewalHistory || data.renewal_history ? JSON.stringify(data.renewalHistory || data.renewal_history) : null,
+        expiry_date: data.expiryDate || data.expiry_date || null,
+        is_detailed: data.isDetailed || data.is_detailed || (data.imagePath ? 1 : 0)
+      };
+
       await run(`
-        INSERT INTO cache (trademark, data, expires_at)
-        VALUES (?, ?, ?)
+        INSERT INTO cache (
+          trademark, data, expires_at,
+          image_path, image_url, goods_services,
+          priority_date, priority_number, priority_country,
+          trademark_type, agent_name, agent_country,
+          renewal_history, expiry_date, is_detailed
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(trademark) DO UPDATE SET
           data = excluded.data,
           updated_at = CURRENT_TIMESTAMP,
           expires_at = excluded.expires_at,
-          hit_count = 0
-      `, [trademark, JSON.stringify(data), expiresAt.toISOString()]);
+          hit_count = 0,
+          image_path = excluded.image_path,
+          image_url = excluded.image_url,
+          goods_services = excluded.goods_services,
+          priority_date = excluded.priority_date,
+          priority_number = excluded.priority_number,
+          priority_country = excluded.priority_country,
+          trademark_type = excluded.trademark_type,
+          agent_name = excluded.agent_name,
+          agent_country = excluded.agent_country,
+          renewal_history = excluded.renewal_history,
+          expiry_date = excluded.expiry_date,
+          is_detailed = excluded.is_detailed
+      `, [
+        trademark, JSON.stringify(data), expiresAt.toISOString(),
+        extendedFields.image_path,
+        extendedFields.image_url,
+        extendedFields.goods_services,
+        extendedFields.priority_date,
+        extendedFields.priority_number,
+        extendedFields.priority_country,
+        extendedFields.trademark_type,
+        extendedFields.agent_name,
+        extendedFields.agent_country,
+        extendedFields.renewal_history,
+        extendedFields.expiry_date,
+        extendedFields.is_detailed
+      ]);
       
-      logger.debug('Cache set', { trademark, ttlHours });
+      logger.debug('Cache set', { trademark, ttlHours, isDetailed: extendedFields.is_detailed });
       return { trademark, expiresAt };
     } catch (error) {
       logger.error('Failed to set cache', { trademark, error: error.message });

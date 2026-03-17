@@ -10,6 +10,8 @@ const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { ProxyManager } = require('../../src/utils/proxy-manager');
+const detailScraper = require('../src/services/detailScraper');
+const { validateExtendedData } = require('../src/utils/validators');
 
 const logger = new Logger('worker');
 
@@ -515,10 +517,17 @@ const saveEvidence = async (trademark, snapshot) => {
  * 查询单个商标（增强版，带熔断器和重试）
  */
 const queryTrademark = async (trademark, options = {}) => {
-  const { saveEvidence: shouldSaveEvidence = false } = options;
+  const {
+    saveEvidence: shouldSaveEvidence = false,
+    detailed = false,
+    includeImages = true,
+    includeGoodsServices = true,
+    includePriority = true,
+    includeAgent = true
+  } = options;
   const startTime = Date.now();
-  
-  logger.info(`Querying trademark`, { trademark });
+
+  logger.info(`Querying trademark`, { trademark, detailed });
 
   try {
     const result = await executeWithRetry(async () => {
@@ -646,7 +655,7 @@ const doQueryTrademark = async (trademark, shouldSaveEvidence) => {
     markProxySuccess(proxyInfo);
 
     // 11. 解析结果
-    let records = parseSnapshot(snapshot, trademark);
+    const records = parseSnapshot(snapshot, trademark);
     logger.info('Parsed records from snapshot', { trademark, count: records.length });
   
     // 12. 展开国际注册
@@ -668,6 +677,83 @@ const doQueryTrademark = async (trademark, shouldSaveEvidence) => {
       proxyUsed: proxyInfo ? proxyInfo.ip : 'none'
     });
 
+    // Detail scraping for extended fields (if enabled)
+    if (detailed && expandedRecords.length > 0) {
+      logger.info('Starting detail scraping for extended fields', {
+        trademark,
+        recordCount: expandedRecords.length,
+        options: { includeImages, includeGoodsServices, includePriority, includeAgent }
+      });
+
+      for (let i = 0; i < expandedRecords.length; i++) {
+        const record = expandedRecords[i];
+        if (record.regNumber) {
+          try {
+            // Construct detail page URL
+            const detailUrl = `https://branddb.wipo.int/en/trademark/${record.regNumber}`;
+
+            // Scrape detail page
+            const detailData = await detailScraper.scrapeDetailPage(
+              detailUrl,
+              record.regNumber,
+              { includeImages, includeGoodsServices, includePriority, includeAgent }
+            );
+
+            // Validate extended data
+            const validation = validateExtendedData(detailData);
+            if (!validation.valid) {
+              logger.warn('Extended data validation failed', {
+                trademark,
+                regNumber: record.regNumber,
+                errors: validation.errors
+              });
+            }
+
+            // Merge detail data into record
+            Object.assign(record, {
+              imagePath: detailData.imagePath,
+              imageUrl: detailData.imageUrl,
+              goodsServices: detailData.goodsServices,
+              priorityDate: detailData.priorityDate,
+              priorityNumber: detailData.priorityNumber,
+              priorityCountry: detailData.priorityCountry,
+              trademarkType: detailData.trademarkType,
+              agentName: detailData.agentName,
+              agentCountry: detailData.agentCountry,
+              renewalHistory: detailData.renewalHistory,
+              expiryDate: detailData.expiryDate,
+              isDetailed: true
+            });
+
+            logger.debug('Detail scraping completed for record', {
+              trademark,
+              regNumber: record.regNumber,
+              hasImage: !!detailData.imagePath,
+              goodsServicesCount: detailData.goodsServices?.length || 0
+            });
+
+            // Add delay between detail scrapes to avoid rate limiting
+            if (i < expandedRecords.length - 1) {
+              await sleep(3000 + Math.floor(Math.random() * 2000));
+            }
+
+          } catch (detailError) {
+            logger.error('Detail scraping failed for record', {
+              trademark,
+              regNumber: record.regNumber,
+              error: detailError.message
+            });
+            // Continue with other records even if one fails
+          }
+        }
+      }
+
+      logger.info('Detail scraping completed', {
+        trademark,
+        recordsProcessed: expandedRecords.length
+      });
+    }
+
     const result = {
       trademark,
       queryStatus: expandedRecords.length > 0 ? 'found' : 'not_found',
@@ -680,15 +766,17 @@ const doQueryTrademark = async (trademark, shouldSaveEvidence) => {
       queryDuration: `${((Date.now() - startTime) / 1000).toFixed(1)}s`,
       evidencePath,
       isInternational: expandedRecords.some(r => r.isInternational),
-      proxyIp: proxyInfo ? proxyInfo.ip : null
+      proxyIp: proxyInfo ? proxyInfo.ip : null,
+      isDetailed: detailed
     };
 
-    logger.info(`Query completed`, { 
-      trademark, 
+    logger.info(`Query completed`, {
+      trademark,
       totalRecords: result.totalRecords,
       euRecords: result.euRecords,
       duration: result.queryDuration,
-      proxyIp: result.proxyIp
+      proxyIp: result.proxyIp,
+      isDetailed: result.isDetailed
     });
 
     return result;
@@ -712,13 +800,24 @@ const doQueryTrademark = async (trademark, shouldSaveEvidence) => {
  * 处理队列任务 - 单线程处理
  */
 queryQueue.process(1, async (job) => {
-  const { taskId, trademarks } = job.data;
+  const { taskId, trademarks, options = {} } = job.data;
   const jobLogger = logger.child(`job-${job.id}`);
-  
-  jobLogger.info('[DEBUG] Worker received job', { 
+
+  // Extract extraction options from task options
+  const extractionOptions = {
+    saveEvidence: true,
+    detailed: options.detailed || false,
+    includeImages: options.includeImages !== false,
+    includeGoodsServices: options.includeGoodsServices !== false,
+    includePriority: options.includePriority !== false,
+    includeAgent: options.includeAgent !== false
+  };
+
+  jobLogger.info('[DEBUG] Worker received job', {
     jobId: job.id,
-    taskId, 
+    taskId,
     trademarkCount: trademarks?.length,
+    extractionOptions,
     data: job.data
   });
 
@@ -776,8 +875,8 @@ queryQueue.process(1, async (job) => {
         };
         metrics.increment('trademark_query_cache_hit');
       } else {
-        // 3. 执行查询
-        result = await queryTrademark(trademark, { saveEvidence: true });
+        // 3. 执行查询（传递提取选项）
+        result = await queryTrademark(trademark, extractionOptions);
         metrics.increment('trademark_query_cache_miss');
 
         // 4. 保存到缓存（如果查询成功）

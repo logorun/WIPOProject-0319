@@ -1,11 +1,19 @@
 {
   "name": "wipo-trademark-batch",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "WIPO Brand Database 欧盟商标批量查询工具 (窗口方式)",
   "main": "src/query-trademarks.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "scripts": {
     "start": "node src/query-trademarks.js",
-    "test": "node -e \"console.log('请使用 npm start 运行完整查询')\""
+    "test": "node --test test/**/*.test.js",
+    "lint": "eslint src/",
+    "lint:fix": "eslint src/ --fix",
+    "format": "prettier --write \"src/**/*.js\"",
+    "audit": "npm audit",
+    "update:deps": "npm update"
   },
   "keywords": [
     "wipo",
@@ -20,6 +28,13 @@
   "license": "MIT",
   "dependencies": {
     "axios": "^1.13.6",
-    "xlsx": "^0.18.5"
+    "better-sqlite3": "^12.8.0",
+    "lru-cache": "^11.2.7",
+    "p-limit": "^7.3.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "eslint": "^8.57.1",
+    "prettier": "^3.5.3"
   }
 }
