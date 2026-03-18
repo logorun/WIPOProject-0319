@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Worker 管理 v2 - WIPO Crawler</title>
+    <link rel="stylesheet" href="css/styles.css">
+    <link rel="stylesheet" href="css/worker.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="dashboard">
+        <header class="header">
+            <h1>Worker 管理 v2 <span class="version-badge">多线程插槽式</span></h1>
+            <nav class="nav">
+                <a href="index.html" class="nav-link">任务列表</a>
+                <a href="worker.html" class="nav-link">Worker v1</a>
+                <a href="worker-v2.html" class="nav-link active">Worker v2</a>
+            </nav>
+        </header>
+
+        <main class="main">
+            <!-- Global Status Cards -->
+            <div class="global-status">
+                <div class="status-card">
+                    <div class="status-icon">🔄</div>
+                    <div class="status-info">
+                        <h3>活跃 Workers</h3>
+                        <div class="status-value" id="activeWorkers">0 / 0</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <div class="status-icon">📋</div>
+                    <div class="status-info">
+                        <h3>队列长度</h3>
+                        <div class="status-value" id="queueLength">0</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <div class="status-icon">⚡</div>
+                    <div class="status-info">
+                        <h3>处理速度</h3>
+                        <div class="status-value" id="processingSpeed">0/min</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <div class="status-icon">🌐</div>
+                    <div class="status-info">
+                        <h3>代理池</h3>
+                        <div class="status-value" id="proxyCount">0</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <div class="status-icon">✅</div>
+                    <div class="status-info">
+                        <h3>成功率</h3>
+                        <div class="status-value success-rate" id="successRate">0%</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Worker Controls -->
+            <div class="worker-controls-panel">
+                <div class="controls-left">
+                    <button class="btn btn-success" id="btnAddWorker" onclick="addWorker()">
+                        ➕ 添加 Worker
+                    </button>
+                    <button class="btn btn-danger" id="btnRemoveWorker" onclick="removeWorker()">
+                        ➖ 移除 Worker
+                    </button>
+                    <button class="btn btn-primary" onclick="restartAllWorkers()">
+                        🔄 重启全部
+                    </button>
+                    <button class="btn btn-danger" onclick="stopAllWorkers()">
+                        ⏹️ 停止全部
+                    </button>
+                </div>
+                <div class="controls-right">
+                    <button class="btn btn-primary" onclick="clearQueue()">
+                        🗑️ 清空队列
+                    </button>
+                    <button class="btn btn-secondary" onclick="refreshStatus()">
+                        🔃 刷新状态
+                    </button>
+                </div>
+            </div>
+
+            <!-- Worker Slots Grid -->
+            <div class="worker-slots-section">
+                <h2>Worker 插槽 <span class="slot-count" id="slotCount">(0/10)</span></h2>
+                <div class="worker-slots-grid" id="workerSlotsGrid">
+                    <!-- Dynamic worker slots will be inserted here -->
+                </div>
+            </div>
+
+            <!-- Performance Monitoring -->
+            <div class="performance-section">
+                <h2>性能监控</h2>
+                <div class="charts-grid">
+                    <div class="chart-card">
+                        <h3>处理速度趋势</h3>
+                        <canvas id="speedChart"></canvas>
+                    </div>
+                    <div class="chart-card">
+                        <h3>队列长度趋势</h3>
+                        <canvas id="queueChart"></canvas>
+                    </div>
+                    <div class="chart-card">
+                        <h3>成功率统计</h3>
+                        <canvas id="successChart"></canvas>
+                    </div>
+                    <div class="chart-card">
+                        <h3>Worker 负载分布</h3>
+                        <canvas id="loadChart"></canvas>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Aggregated Logs -->
+            <div class="logs-section">
+                <div class="logs-header">
+                    <h2>聚合日志</h2>
+                    <div class="logs-controls">
+                        <select id="logWorkerFilter" onchange="filterLogs()">
+                            <option value="all">全部 Workers</option>
+                        </select>
+                        <select id="logLevelFilter" onchange="filterLogs()">
+                            <option value="all">全部级别</option>
+                            <option value="error">错误</option>
+                            <option value="warn">警告</option>
+                            <option value="info">信息</option>
+                            <option value="success">成功</option>
+                        </select>
+                        <input type="text" id="logSearchInput" placeholder="搜索日志..." oninput="filterLogs()">
+                        <button class="btn btn-sm" onclick="clearLogs()">清空</button>
+                    </div>
+                </div>
+                <div class="logs-container" id="logsContainer">
+                    <div class="log-entry loading">加载中...</div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Add Worker Modal -->
+    <div class="modal hidden" id="addWorkerModal">
+        <div class="modal-overlay" onclick="closeAddWorkerModal()"></div>
+        <div class="modal-content">
+            <h3>添加 Worker</h3>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>Worker 配置</label>
+                    <select id="newWorkerConfig">
+                        <option value="default">默认配置</option>
+                        <option value="high-priority">高优先级</option>
+                        <option value="low-memory">低内存模式</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>代理策略</label>
+                    <select id="newWorkerProxyStrategy">
+                        <option value="round-robin">轮询</option>
+                        <option value="random">随机</option>
+                        <option value="sticky">固定</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>并发数</label>
+                    <input type="number" id="newWorkerConcurrency" value="5" min="1" max="20">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeAddWorkerModal()">取消</button>
+                <button class="btn btn-success" onclick="confirmAddWorker()">确认添加</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Remove Worker Modal -->
+    <div class="modal hidden" id="removeWorkerModal">
+        <div class="modal-overlay" onclick="closeRemoveWorkerModal()"></div>
+        <div class="modal-content">
+            <h3>移除 Worker</h3>
+            <div class="modal-body">
+                <p>选择要移除的 Worker:</p>
+                <div class="worker-select-list" id="workerSelectList">
+                    <!-- Dynamic worker options -->
+                </div>
+                <div class="form-group">
+                    <label>
+                        <input type="checkbox" id="finishBeforeRemove">
+                        完成当前任务后再移除
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeRemoveWorkerModal()">取消</button>
+                <button class="btn btn-danger" onclick="confirmRemoveWorker()">确认移除</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/worker-v2.js"></script>
+</body>
+</html>
