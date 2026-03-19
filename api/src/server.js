@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const path = require('path');
 const cors = require('cors');
 const config = require('./config');
 const { Logger, requestLogger } = require('./utils/logger');
@@ -12,6 +13,7 @@ const webhookRoutes = require('./routes/webhooks');
 const adminRoutes = require('./routes/admin');
 const bulkImportRoutes = require('./routes/bulkImport');
 const extractRoutes = require('./routes/extract');
+const workerRoutes = require('./routes/workerRoutes');
 const { 
   errorHandler, 
   notFoundHandler, 
@@ -202,11 +204,49 @@ app.post('/circuit-breakers/reset-all', (req, res) => {
   res.json({ success: true, message: 'All circuit breakers reset' });
 });
 
-// 认证中间件（健康检查端点之后）
-app.use(authMiddleware);
-
-// 静态文件服务（前端界面）
+// 静态文件服务（前端界面）- 放在认证之前，允许Dashboard公开访问
 app.use(express.static('public'));
+// Dashboard静态文件
+app.use(express.static(path.join(__dirname, '../../dashboard')));
+
+// 证据文件服务 - 提供evidence图片下载
+app.get('/api/v1/evidence/:filename', (req, res) => {
+  const path = require('path');
+  const fs = require('fs');
+  const filename = req.params.filename;
+  // 使用绝对路径：从api/src/server.js到项目根目录的output/evidence
+  const projectRoot = path.join(__dirname, '../../');
+  const evidenceDir = path.join(projectRoot, 'output/evidence');
+  const filePath = path.join(evidenceDir, filename);
+  
+  // 安全检查：防止路径遍历攻击
+  const normalizedPath = path.normalize(filePath);
+  if (!normalizedPath.startsWith(evidenceDir)) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+  
+  // 检查文件是否存在
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'Evidence file not found' });
+  }
+  
+  // 设置正确的Content-Type并发送文件
+  res.setHeader('Content-Type', 'image/png');
+  res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+  
+  // 使用流读取文件并发送
+  const fileStream = fs.createReadStream(filePath);
+  fileStream.on('error', (err) => {
+    console.error('Error reading evidence file:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to read file' });
+    }
+  });
+  fileStream.pipe(res);
+});
+
+// 认证中间件（健康检查端点之后，静态文件之后）
+app.use(authMiddleware);
 
 // API 路由
 app.use(`/api/${config.server.apiVersion}/tasks`, taskRoutes);
@@ -214,6 +254,7 @@ app.use(`/api/${config.server.apiVersion}/cache`, cacheRoutes);
 app.use(`/api/${config.server.apiVersion}/export`, exportRoutes);
 app.use(`/api/${config.server.apiVersion}/bulk-import`, bulkImportRoutes);
 app.use(`/api/${config.server.apiVersion}/extract`, extractRoutes);
+app.use(`/api/${config.server.apiVersion}/worker`, workerRoutes);
 app.use(`/api/${config.server.apiVersion}`, webhookRoutes);
 app.use(`/api/${config.server.apiVersion}/admin`, adminRoutes);
 

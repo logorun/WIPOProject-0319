@@ -287,11 +287,15 @@ const taskDB = {
    */
   getStaleTasks: async (olderThanMinutes = 30) => {
     try {
+      // SECURITY FIX: Validate and sanitize input to prevent SQL injection
+      const minutes = Math.max(1, Math.min(1440, parseInt(olderThanMinutes) || 30));
+      
+      // Use parameterized query instead of string interpolation
       const rows = await all(`
         SELECT * FROM tasks 
         WHERE status = 'processing' 
-        AND datetime(updated_at) < datetime('now', '-${olderThanMinutes} minutes')
-      `);
+        AND datetime(updated_at) < datetime('now', '-' || ? || ' minutes')
+      `, [minutes]);
       
       rows.forEach(row => {
         row.trademarks = JSON.parse(row.trademarks);

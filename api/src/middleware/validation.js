@@ -115,13 +115,17 @@ const validateTaskRequest = (req, res, next) => {
     // 验证商标列表
     const batchResult = validateTrademarkBatch(trademarks);
     if (!batchResult.valid) {
+      // 检查是否是格式错误（没有invalid数组）
+      if (batchResult.reason && !batchResult.invalid) {
+        throw new ValidationError(batchResult.reason);
+      }
       throw new ValidationError('Invalid trademarks in batch', {
-        invalid: batchResult.invalid,
-        message: `Found ${batchResult.invalid.length} invalid trademarks`
+        invalid: batchResult.invalid || [],
+        message: `Found ${(batchResult.invalid || []).length} invalid trademarks`
       });
     }
 
-    if (batchResult.trademarks.length === 0) {
+    if (!batchResult.trademarks || batchResult.trademarks.length === 0) {
       throw new ValidationError('No valid trademarks after validation and deduplication');
     }
 

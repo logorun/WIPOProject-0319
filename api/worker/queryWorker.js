@@ -6,6 +6,7 @@ const { Logger } = require('../src/utils/logger');
 const { metrics } = require('../src/utils/metrics');
 const { registry: circuitBreakers, CircuitBreakerError } = require('../src/utils/circuitBreaker');
 const { QueryExecutionError, ErrorTypes } = require('../src/utils/errors');
+const { ErrorClassifier, ErrorLogger } = require('../src/utils/enhancedErrorHandler');
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -14,6 +15,9 @@ const detailScraper = require('../src/services/detailScraper');
 const { validateExtendedData } = require('../src/utils/validators');
 
 const logger = new Logger('worker');
+
+// ==================== 增强型错误日志记录器 ====================
+const errorLogger = new ErrorLogger(taskDB.db);
 
 // ==================== 代理管理器初始化 ====================
 const proxyConfig = {
@@ -287,26 +291,165 @@ const parseSnapshot = (snapshot, trademark) => {
 
   logger.debug(`Parsing ${totalResults} total results`, { trademark });
 
-  // 解析每个结果块
+  // 新格式: 解析Accessibility Tree格式
+  // 格式: StaticText "TRACY'S DOG" 或 InlineTextBox "TRACY'S DOG"
   let i = 0;
+  let currentRecord = null;
+  
   while (i < lines.length) {
     const line = lines[i];
-
-    const brandMatch = line.match(/text:\s*([^,]+?)\s*Owner/i);
-    if (brandMatch) {
-      const brandName = brandMatch[1].trim();
-
-      // 使用宽松匹配而不是严格匹配
+    
+    // 检测品牌名 (StaticText或InlineTextBox格式)
+    const brandNameMatch = line.match(/StaticText\s+"([^"]+)"|InlineTextBox\s+"([^"]+)"/);
+    if (brandNameMatch) {
+      const brandName = (brandNameMatch[1] || brandNameMatch[2]).trim();
+      
+      // 检查是否是商标名（通常在listitem中）
       if (isExactMatch(brandName, trademark)) {
-        const record = extractRecord(lines, i, trademark);
-        if (record && record.status === 'Registered') {
-          records.push(record);
+        // 开始新记录
+        currentRecord = {
+          brandName: brandName,
+          owner: '',
+          status: '',
+          statusDate: '',
+          country: '',
+          countryCode: '',
+          regNumber: '',
+          regDate: '',
+          niceClasses: [],
+          isEU: false,
+          isEurope: false,
+          isInternational: false,
+          designatedCountries: []
+        };
+      }
+    }
+    
+    // 检测Owner
+    if (currentRecord && line.includes('Owner')) {
+      // 下一行或同一行查找owner信息
+      for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+        const ownerMatch = lines[j].match(/StaticText\s+"([^"]+)"|InlineTextBox\s+"([^"]+)"/);
+        if (ownerMatch) {
+          const ownerText = ownerMatch[1] || ownerMatch[2];
+          // 检查是否是公司名（包含Ltd, Inc, Co等）
+          if (ownerText && (ownerText.includes('Ltd') || ownerText.includes('Inc') || 
+              ownerText.includes('Co') || ownerText.includes('Technology') || 
+              ownerText.includes('China') || ownerText.includes('('))) {
+            currentRecord.owner = ownerText;
+            break;
+          }
         }
       }
     }
+    
+    // 检测Status
+    if (currentRecord && line.includes('Status')) {
+      for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+        const statusMatch = lines[j].match(/(Registered|Expired|Pending|Refused|Withdrawn)/i);
+        if (statusMatch) {
+          currentRecord.status = statusMatch[1];
+          // 查找日期
+          const dateMatch = lines[j].match(/\(([^)]+)\)/);
+          if (dateMatch) {
+            currentRecord.statusDate = dateMatch[1];
+          }
+          break;
+        }
+      }
+    }
+    
+    // 检测Country
+    if (currentRecord && (line.includes('Country of filing') || line.includes('Region of filing'))) {
+      for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+        const countryMatch = lines[j].match(/StaticText\s+"([^"]+)"|InlineTextBox\s+"([^"]+)"/);
+        if (countryMatch) {
+          const countryText = countryMatch[1] || countryMatch[2];
+          if (countryText && (countryText.includes('USA') || countryText.includes('European Union') || 
+              countryText.includes('UK') || countryText.includes('Philippines') || 
+              countryText.length <= 30)) {
+            currentRecord.country = countryText;
+            // 设置countryCode
+            if (countryText.includes('European Union')) {
+              currentRecord.countryCode = 'EM';
+              currentRecord.isEU = true;
+            } else if (countryText.includes('USA')) {
+              currentRecord.countryCode = 'US';
+            } else if (countryText.includes('UK')) {
+              currentRecord.countryCode = 'GB';
+            }
+            break;
+          }
+        }
+      }
+    }
+    
+    // 检测Number
+    if (currentRecord && line.includes('Number')) {
+      for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+        const numMatch = lines[j].match(/StaticText\s+"([A-Z0-9]+)"|InlineTextBox\s+"([A-Z0-9]+)"/);
+        if (numMatch) {
+          const numText = numMatch[1] || numMatch[2];
+          if (numText && numText.length > 3) {
+            currentRecord.regNumber = numText;
+            break;
+          }
+        }
+      }
+    }
+    
+    // 检测Nice class
+    if (currentRecord && line.includes('Nice class')) {
+      for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+        const classMatch = lines[j].match(/StaticText\s+"([\d,\s]+)"|InlineTextBox\s+"([\d,\s]+)"/);
+        if (classMatch) {
+          const classText = classMatch[1] || classMatch[2];
+          if (classText && /^\d/.test(classText.trim())) {
+            currentRecord.niceClasses = classText.split(',').map(c => c.trim()).filter(c => c);
+            break;
+          }
+        }
+      }
+    }
+    
+    // 检查是否开始新记录（遇到新的品牌名且当前记录已有关键字段）
+    if (currentRecord && currentRecord.status && currentRecord.country && brandNameMatch && 
+        isExactMatch(brandNameMatch[1] || brandNameMatch[2], trademark)) {
+      // 保存当前记录
+      if (currentRecord.status === 'Registered') {
+        records.push({...currentRecord});
+        logger.debug('Record saved before starting new one', { brandName: currentRecord.brandName });
+      }
+      // 开始新记录
+      currentRecord = {
+        brandName: brandNameMatch[1] || brandNameMatch[2],
+        owner: '',
+        status: '',
+        statusDate: '',
+        country: '',
+        countryCode: '',
+        regNumber: '',
+        regDate: '',
+        niceClasses: [],
+        isEU: false,
+        isEurope: false,
+        isInternational: false,
+        designatedCountries: []
+      };
+    }
+    
     i++;
   }
+  
+  // 处理最后一个记录
+  if (currentRecord && currentRecord.status && currentRecord.country) {
+    if (currentRecord.status === 'Registered') {
+      records.push({...currentRecord});
+      logger.debug('Final record saved', { brandName: currentRecord.brandName });
+    }
+  }
 
+  logger.info(`Parsed ${records.length} records from snapshot`, { trademark, totalLines: lines.length });
   return records;
 };
 
@@ -531,7 +674,7 @@ const queryTrademark = async (trademark, options = {}) => {
 
   try {
     const result = await executeWithRetry(async () => {
-      return await doQueryTrademark(trademark, shouldSaveEvidence);
+      return await doQueryTrademark(trademark, shouldSaveEvidence, { detailed, includeImages, includeGoodsServices, includePriority, includeAgent });
     }, {
       maxRetries: 3,
       baseDelay: 5000,
@@ -572,8 +715,15 @@ const queryTrademark = async (trademark, options = {}) => {
 /**
  * 实际查询执行（带代理支持）
  */
-const doQueryTrademark = async (trademark, shouldSaveEvidence) => {
+const doQueryTrademark = async (trademark, shouldSaveEvidence, extractionOptions = {}) => {
   const startTime = Date.now();
+  const {
+    detailed = false,
+    includeImages = true,
+    includeGoodsServices = true,
+    includePriority = true,
+    includeAgent = true
+  } = extractionOptions;
   
   // 获取代理（每次查询使用新代理）
   const proxyInfo = getNextProxy();
@@ -591,34 +741,96 @@ const doQueryTrademark = async (trademark, shouldSaveEvidence) => {
     execAgent('open "https://branddb.wipo.int/en/advancedsearch" --json', 60000, proxyInfo);
     await sleep(10000);
 
-    // 2. 获取页面状态
-    logger.debug('Step 2: Getting page state...', { trademark });
+    // 2. 获取页面状态并解析动态ref ID
+    logger.debug('Step 2: Getting page state and parsing refs...', { trademark });
     let snapshot = execAgent('snapshot', 15000, proxyInfo);
+    
+    // Parse snapshot to find dynamic refs
+    // Format: "button \"Search\" [disabled, ref=e4]" or "button \"Search\" [ref=e4]"
+    const searchButtonMatch = snapshot.match(/button "Search"[^\]]*ref=(e\d+)/);
+    
+    // Format: "combobox [expanded=false, ref=e21]:" after "Search strategy"
+    const strategyMatch = snapshot.match(/Search strategy[\s\S]*?combobox[^\]]*ref=(e\d+)/);
+    
+    // Format: "textbox [ref=e20]:" after "Brand name"  
+    const inputMatch = snapshot.match(/Brand name[\s\S]*?textbox[^\]]*ref=(e\d+)/);
+    
+    const searchButtonRef = searchButtonMatch?.[1];
+    const strategyRef = strategyMatch?.[1];
+    const inputRef = inputMatch?.[1];
+    
+    logger.debug('Parsed refs from snapshot', { 
+      trademark, 
+      searchButtonRef, 
+      strategyRef, 
+      inputRef,
+      found: {
+        searchButton: !!searchButtonRef,
+        strategy: !!strategyRef,
+        input: !!inputRef
+      }
+    });
 
     // 3. 选择精确匹配策略
-    logger.debug('Step 3: Setting search strategy...', { trademark });
-    execAgent('select "e39" "is matching exact expression"', 30000, proxyInfo);
-    
-    snapshot = execAgent('snapshot', 10000, proxyInfo);
-    if (snapshot.includes('is matching exact expression')) {
-      logger.debug('Strategy set to exact expression', { trademark });
+    if (strategyRef) {
+      logger.debug('Step 3: Setting search strategy...', { trademark, ref: strategyRef });
+      execAgent(`select "${strategyRef}" "is matching exact expression"`, 30000, proxyInfo);
+      
+      snapshot = execAgent('snapshot', 10000, proxyInfo);
+      if (snapshot.includes('is matching exact expression')) {
+        logger.debug('Strategy set to exact expression', { trademark });
+      } else {
+        logger.warn('Strategy may not have changed, continuing anyway', { trademark });
+      }
+      await sleep(2000);
     } else {
-      logger.warn('Strategy may not have changed, continuing anyway', { trademark });
+      logger.warn('Strategy dropdown ref not found, using default', { trademark });
     }
-    await sleep(2000);
 
     // 4. 输入商标名称
-    logger.debug('Step 4: Entering trademark...', { trademark });
-    execAgent(`fill "e45" "${trademark}"`, 30000, proxyInfo);
-    await sleep(1000);
+    if (inputRef) {
+      logger.debug('Step 4: Entering trademark...', { trademark, ref: inputRef });
+      execAgent(`type "${inputRef}" "${trademark}"`, 30000, proxyInfo);
+      await sleep(1000);
+    } else {
+      logger.error('Input field ref not found', { trademark });
+      throw new Error('Could not find input field on page');
+    }
 
     // 5. 点击搜索
-    logger.debug('Step 5: Clicking search...', { trademark });
-    execAgent('click "e10"', 30000, proxyInfo);
-    await sleep(15000);
+    if (searchButtonRef) {
+      logger.debug('Step 5: Clicking search...', { trademark, ref: searchButtonRef });
+      execAgent(`click "${searchButtonRef}"`, 30000, proxyInfo);
+    } else {
+      logger.error('Search button ref not found', { trademark });
+      throw new Error('Could not find search button on page');
+    }
+    
+    // 6. 等待页面加载完成（增加等待时间到30秒）
+    logger.debug('Waiting for page to load...', { trademark });
+    await sleep(30000);  // 增加到30秒等待
+    
+    // 7. 额外等待：检查页面是否还在加载
+    let attempts = 0;
+    const maxAttempts = 3;
+    while (attempts < maxAttempts) {
+      const checkSnapshot = execAgent('snapshot', 10000, proxyInfo);
+      // 如果找到结果或"no results"消息，说明页面加载完成
+      if (checkSnapshot.includes('Displaying') || 
+          checkSnapshot.includes('did not match any records') ||
+          checkSnapshot.includes('Your search returned')) {
+        logger.debug('Page load detected, ready to capture', { trademark, attempts });
+        break;
+      }
+      attempts++;
+      if (attempts < maxAttempts) {
+        logger.debug('Page still loading, waiting...', { trademark, attempt: attempts });
+        await sleep(5000);
+      }
+    }
 
-    // 6. 获取初始快照，检测总结果数
-    logger.debug('Step 6: Getting initial snapshot...', { trademark });
+    // 8. 获取最终快照，检测总结果数
+    logger.debug('Step 6: Getting final snapshot...', { trademark });
     snapshot = execAgent('snapshot', 30000, proxyInfo);
   
     // 7. 滚动加载所有结果
@@ -792,14 +1004,32 @@ const doQueryTrademark = async (trademark, shouldSaveEvidence) => {
       // 忽略关闭错误
     }
     
+    // 增强型错误分类和日志记录
+    const errorContext = {
+      trademark,
+      proxy: proxyInfo?.url,
+      proxyHost: proxyInfo?.ip,
+      operation: 'doQueryTrademark',
+      pageUrl: 'https://branddb.wipo.int/en/advancedsearch'
+    };
+    
+    // 记录详细错误信息（异步，不阻塞）
+    errorLogger.logError({
+      taskId: null, // 会在外层补充
+      trademark,
+      error,
+      context: errorContext,
+      retryCount: 0
+    }).catch(err => logger.error('Failed to log error', { error: err.message }));
+    
     throw error;
   }
 };
 
 /**
- * 处理队列任务 - 单线程处理
+ * 处理队列任务 - 并发处理(4个任务)
  */
-queryQueue.process(1, async (job) => {
+queryQueue.process(4, async (job) => {
   const { taskId, trademarks, options = {} } = job.data;
   const jobLogger = logger.child(`job-${job.id}`);
 
@@ -900,9 +1130,31 @@ queryQueue.process(1, async (job) => {
       }
 
     } catch (error) {
+      // 使用增强型错误分类
+      const errorContext = {
+        trademark,
+        taskId,
+        operation: 'queryTrademark',
+        retryCount: 0
+      };
+      
+      const classification = ErrorClassifier.classify(error, errorContext);
+      
+      // 记录详细错误日志
+      await errorLogger.logError({
+        taskId,
+        trademark,
+        error,
+        context: errorContext,
+        retryCount: 0
+      });
+      
       jobLogger.error(`Failed to process trademark`, { 
         trademark, 
-        error: error.message 
+        error: error.message,
+        errorCategory: classification.category,
+        errorType: classification.type,
+        suggestions: classification.suggestions
       });
       
       results.push({
@@ -911,7 +1163,11 @@ queryQueue.process(1, async (job) => {
         records: [],
         queryTime: new Date().toISOString(),
         fromCache: false,
-        error: error.message
+        error: error.message,
+        errorCategory: classification.category,
+        errorType: classification.type,
+        errorDetails: classification.details,
+        suggestions: classification.suggestions
       });
       failed++;
     }
@@ -925,10 +1181,23 @@ queryQueue.process(1, async (job) => {
     total: trademarks.length 
   });
 
+  // 更新任务状态（包含错误统计）
+  const errorResults = results.filter(r => r.queryStatus === 'error');
+  const errorCategories = {};
+  errorResults.forEach(r => {
+    const cat = r.errorCategory || 'UNKNOWN_ERROR';
+    errorCategories[cat] = (errorCategories[cat] || 0) + 1;
+  });
+  
   await taskDB.updateStatus(taskId, 'completed', {
     completedAt: new Date().toISOString(),
     results,
-    progress: { processed, failed, total: trademarks.length }
+    progress: { processed, failed, total: trademarks.length },
+    errorSummary: {
+      totalErrors: failed,
+      errorCategories,
+      errorTrademarks: errorResults.map(r => r.trademark)
+    }
   });
   
   jobLogger.info('[DEBUG] Task status updated to completed', { taskId });

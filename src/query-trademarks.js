@@ -32,7 +32,7 @@ const CONFIG = {
     portStart: 10000,                 // 起始端口
     portEnd: 10252,                   // 结束端口
     protocol: 'socks5',               // 代理协议
-    strategy: 'round-robin',          // 轮换策略: round-robin, random, least-used
+    strategy: 'random',               // 轮换策略: round-robin, random, least-used
     cooldownMs: 30000,                // 同一IP冷却时间(ms)
     rotateOnRetry: true,              // 重试时是否切换代理
     stateFile: path.join(__dirname, '..', 'output', 'proxy-state.json')

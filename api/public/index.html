@@ -58,9 +58,9 @@
             <i class="fas fa-tasks"></i>
             <span>任务列表</span>
           </button>
-          <button class="nav-item" data-page="cache" onclick="showPage('cache')">
-            <i class="fas fa-database"></i>
-            <span>缓存查询</span>
+          <button class="nav-item" onclick="window.location.href='worker-v2.html'" style="background: rgba(168, 85, 247, 0.2); color: #c084fc;">
+            <i class="fas fa-cogs"></i>
+            <span>Worker管理</span>
           </button>
         </nav>
         <div class="header-right">
@@ -300,28 +300,6 @@
               </div>
             </div>
           </div>
-        </div>
-
-        <!-- 缓存查询页面 -->
-        <div id="cache-page" class="content-page hidden">
-          <div class="page-header">
-            <h2><i class="fas fa-database"></i> 缓存查询</h2>
-          </div>
-
-          <div class="cache-search-container">
-            <div class="search-box">
-              <i class="fas fa-search"></i>
-              <input type="text" id="cache-trademark" placeholder="输入商标名称进行查询" />
-              <button onclick="queryCache()" class="btn btn-primary">
-                <i class="fas fa-search"></i> 查询
-              </button>
-              <button onclick="forceRefresh()" class="btn btn-warning">
-                <i class="fas fa-bolt"></i> 强制刷新
-              </button>
-            </div>
-          </div>
-
-          <div id="cache-result"></div>
         </div>
       </main>
     </div>

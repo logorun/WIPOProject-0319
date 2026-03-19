@@ -43,12 +43,52 @@ const bulkImportController = {
       });
     }
 
+    // 自动分批：超过1000个商标时自动创建多个任务
     if (trademarks.length > 1000) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          code: 'TOO_MANY_TRADEMARKS',
-          message: `Found ${trademarks.length} trademarks, maximum allowed is 1000`
+      const batchSize = 1000;
+      const batchCount = Math.ceil(trademarks.length / batchSize);
+      const tasks = [];
+
+      for (let i = 0; i < batchCount; i++) {
+        const batchTrademarks = trademarks.slice(i * batchSize, (i + 1) * batchSize);
+        const taskId = uuidv4();
+
+        const task = {
+          id: taskId,
+          trademarks: batchTrademarks,
+          status: 'pending',
+          priority: Math.min(Math.max(priority, 1), 10),
+          callbackUrl: req.body.callbackUrl || null,
+          userId: req.user?.id || null,
+          orgId: req.user?.orgId || null,
+          planType: req.user?.plan || 'free'
+        };
+
+        await taskDB.create(task);
+        await addTaskToQueue(taskId, batchTrademarks, task.priority);
+
+        tasks.push({
+          taskId,
+          batchNumber: i + 1,
+          trademarkCount: batchTrademarks.length,
+          sampleTrademarks: batchTrademarks.slice(0, 5)
+        });
+      }
+
+      logger.info('Auto-batch import created', { 
+        totalTrademarks: trademarks.length,
+        batchCount,
+        tasks: tasks.map(t => t.taskId)
+      });
+
+      return res.status(201).json({
+        success: true,
+        data: {
+          autoBatched: true,
+          totalTrademarks: trademarks.length,
+          batchCount,
+          tasks,
+          message: `已自动分为 ${batchCount} 个任务`
         }
       });
     }

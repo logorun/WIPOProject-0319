@@ -2,10 +2,32 @@ const config = require('../config');
 const { Logger } = require('../utils/logger');
 const logger = new Logger('auth');
 
+// 公共路径白名单（无需认证）
+const publicPaths = [
+  '/health',
+  '/healthz',
+  '/metrics',
+  '/',
+  '/index.html',
+  '/worker.html',
+  '/worker-v2.html',
+  '/css/',
+  '/js/',
+  '/api/v1/worker/status',
+  '/api/v1/worker/logs'
+];
+
 // API Key 认证中间件
 const authMiddleware = (req, res, next) => {
-  // 健康检查和指标端点不需要认证
-  if (req.path === '/health' || req.path === '/metrics') {
+  // 检查是否为公共路径
+  const isPublicPath = publicPaths.some(path => {
+    if (path.endsWith('/')) {
+      return req.path.startsWith(path);
+    }
+    return req.path === path;
+  });
+  
+  if (isPublicPath) {
     return next();
   }
 

@@ -8,6 +8,10 @@
   },
   "scripts": {
     "start": "node src/query-trademarks.js",
+    "start:optimized": "node src/query-trademarks-optimized.js",
+    "worker": "node src/worker.js",
+    "producer": "node src/producer.js",
+    "benchmark": "node src/benchmark.js",
     "test": "node --test test/**/*.test.js",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
@@ -29,6 +33,7 @@
   "dependencies": {
     "axios": "^1.13.6",
     "better-sqlite3": "^12.8.0",
+    "ioredis": "^5.10.0",
     "lru-cache": "^11.2.7",
     "p-limit": "^7.3.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"

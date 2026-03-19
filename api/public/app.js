@@ -485,19 +485,28 @@ async function viewTask(taskId) {
     
     // 结果展示
     if (task.status === 'completed' && task.results && task.results.length > 0) {
+      // 统计查询状态
+      const foundCount = task.results.filter(r => r.totalRecords > 0).length;
+      const notFoundCount = task.results.filter(r => r.queryStatus === 'not_found').length;
+      const errorCount = task.results.filter(r => r.queryStatus === 'error').length;
+      
       resultsDiv.innerHTML = `
         <div class="summary-cards">
           <div class="card">
+            <h4>查询商标</h4>
+            <p class="number">${task.results.length}</p>
+          </div>
+          <div class="card">
+            <h4>找到记录</h4>
+            <p class="number" style="color: #10b981;">${foundCount}</p>
+          </div>
+          <div class="card">
+            <h4>未找到</h4>
+            <p class="number" style="color: #f59e0b;">${notFoundCount}</p>
+          </div>
+          <div class="card">
             <h4>总记录数</h4>
             <p class="number">${totalRecords}</p>
-          </div>
-          <div class="card">
-            <h4>欧盟记录</h4>
-            <p class="number">${euRecords}</p>
-          </div>
-          <div class="card">
-            <h4>非欧盟记录</h4>
-            <p class="number">${totalRecords - euRecords}</p>
           </div>
         </div>
         
@@ -506,22 +515,58 @@ async function viewTask(taskId) {
             <thead>
               <tr>
                 <th>查询商标</th>
+                <th>查询状态</th>
+                <th>记录数</th>
                 <th>品牌名称</th>
-                <th>状态</th>
                 <th>国家/地区</th>
                 <th>注册号</th>
+                <th>证据</th>
               </tr>
             </thead>
             <tbody>
-              ${task.results.flatMap(r => (r.records || []).map(rec => `
-                <tr>
-                  <td>${r.trademark}</td>
-                  <td>${rec.brandName || '-'}</td>
-                  <td>${rec.status || '-'}</td>
-                  <td>${rec.country || '-'}</td>
-                  <td>${rec.regNumber || '-'}</td>
-                </tr>
-              `)).join('')}
+              ${task.results.map(r => {
+                const statusClass = r.queryStatus === 'not_found' ? 'text-yellow-400' : 
+                                   r.queryStatus === 'error' ? 'text-red-400' : 'text-green-400';
+                const statusText = r.queryStatus === 'not_found' ? '未找到' :
+                                  r.queryStatus === 'error' ? '查询失败' : '已找到';
+                
+                // 生成证据下载链接
+                const evidenceLink = r.evidencePath ? 
+                  `<a href="/api/v1/evidence/${encodeURIComponent(r.evidencePath.split('/').pop())}" 
+                      target="_blank" 
+                      class="text-blue-400 hover:text-blue-300"
+                      title="查看/下载证据图片">
+                    <i class="fas fa-image"></i> 查看
+                  </a>` : '-';
+                
+                if (r.records && r.records.length > 0) {
+                  // 有记录：显示每条记录
+                  return r.records.map((rec, idx) => `
+                    <tr>
+                      <td>${r.trademark}</td>
+                      <td class="${statusClass}">${statusText}</td>
+                      <td>${r.totalRecords}</td>
+                      <td>${rec.brandName || '-'}</td>
+                      <td>${rec.country || '-'}</td>
+                      <td>${rec.regNumber || '-'}</td>
+                      <td>${idx === 0 ? evidenceLink : ''}</td>
+                    </tr>
+                  `).join('');
+                } else {
+                  // 无记录：仍显示商标和查询状态
+                  return `
+                    <tr>
+                      <td><strong>${r.trademark}</strong></td>
+                      <td class="${statusClass}">${statusText}</td>
+                      <td>0</td>
+                      <td>-</td>
+                      <td>-</td>
+                      <td>-</td>
+                      <td>${evidenceLink}</td>
+                    </tr>
+                  `;
+                }
+              }).join('')}
             </tbody>
           </table>
         </div>

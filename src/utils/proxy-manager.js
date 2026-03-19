@@ -38,7 +38,8 @@ class ProxyManager {
       totalRequests: 0,
       successfulRequests: 0,
       failedRequests: 0,
-      proxyStats: new Map()
+      proxyStats: new Map(), // Usage count per proxy (existing)
+      proxyHealth: new Map() // Success/failure tracking per proxy (new)
     };
     
     // State file for persistence
@@ -159,18 +160,30 @@ class ProxyManager {
   
   /**
    * Mark a proxy request as successful
-   * @param {number} _index - Proxy index (for API consistency)
+   * @param {number} index - Proxy index (for API consistency)
    */
-  markSuccess(_index) {
+  markSuccess(index) {
+    // Track individual proxy success rate using proxyHealth
+    if (index !== undefined && index !== null) {
+      const current = this.stats.proxyHealth.get(index) || { success: 0, failed: 0 };
+      current.success++;
+      this.stats.proxyHealth.set(index, current);
+    }
     this.stats.successfulRequests++;
     this.saveState();
   }
   
   /**
    * Mark a proxy request as failed
-   * @param {number} _index - Proxy index (for API consistency)
+   * @param {number} index - Proxy index (for API consistency)
    */
-  markFailed(_index) {
+  markFailed(index) {
+    // Track individual proxy failure rate using proxyHealth
+    if (index !== undefined && index !== null) {
+      const current = this.stats.proxyHealth.get(index) || { success: 0, failed: 0 };
+      current.failed++;
+      this.stats.proxyHealth.set(index, current);
+    }
     this.stats.failedRequests++;
     this.saveState();
   }
@@ -219,7 +232,8 @@ class ProxyManager {
           totalRequests: this.stats.totalRequests,
           successfulRequests: this.stats.successfulRequests,
           failedRequests: this.stats.failedRequests,
-          proxyStats: Object.fromEntries(this.stats.proxyStats)
+          proxyStats: Object.fromEntries(this.stats.proxyStats),
+          proxyHealth: Object.fromEntries(this.stats.proxyHealth)
         },
         lastUsedTime: Object.fromEntries(this.lastUsedTime),
         savedAt: new Date().toISOString()
@@ -250,6 +264,7 @@ class ProxyManager {
           this.stats.successfulRequests = state.stats.successfulRequests || 0;
           this.stats.failedRequests = state.stats.failedRequests || 0;
           this.stats.proxyStats = new Map(Object.entries(state.stats.proxyStats || {}).map(([k, v]) => [parseInt(k), v]));
+          this.stats.proxyHealth = new Map(Object.entries(state.stats.proxyHealth || {}).map(([k, v]) => [parseInt(k), v]));
         }
         
         if (state.lastUsedTime) {
@@ -272,7 +287,8 @@ class ProxyManager {
       totalRequests: 0,
       successfulRequests: 0,
       failedRequests: 0,
-      proxyStats: new Map()
+      proxyStats: new Map(),
+      proxyHealth: new Map()
     };
     
     if (fs.existsSync(this.stateFile)) {
@@ -283,9 +299,45 @@ class ProxyManager {
   }
   
   /**
+   * Get bad proxies based on failure rate
+   * @param {number} threshold - Failure rate threshold (0-1, default 0.5)
+   * @param {number} minRequests - Minimum requests to consider (default 10)
+   * @returns {Array} Array of bad proxy indices
+   */
+  getBadProxies(threshold = 0.5, minRequests = 10) {
+    const badProxies = [];
+    for (const [index, stats] of this.stats.proxyHealth) {
+      const total = (stats.success || 0) + (stats.failed || 0);
+      if (total >= minRequests && stats.failed / total > threshold) {
+        badProxies.push({
+          index,
+          port: this.portStart + index,
+          success: stats.success || 0,
+          failed: stats.failed || 0,
+          failureRate: (stats.failed / total * 100).toFixed(2) + '%'
+        });
+      }
+    }
+    return badProxies;
+  }
+  
+  /**
    * Get statistics summary
    */
   getStats() {
+    // Calculate individual proxy stats with success rates from proxyHealth
+    const proxyDetails = [];
+    for (const [index, stats] of this.stats.proxyHealth) {
+      const total = (stats.success || 0) + (stats.failed || 0);
+      proxyDetails.push({
+        index,
+        port: this.portStart + index,
+        success: stats.success || 0,
+        failed: stats.failed || 0,
+        successRate: total > 0 ? ((stats.success || 0) / total * 100).toFixed(2) + '%' : 'N/A'
+      });
+    }
+    
     return {
       enabled: this.enabled,
       totalProxies: this.totalProxies,
@@ -299,10 +351,10 @@ class ProxyManager {
           ? (this.stats.successfulRequests / this.stats.totalRequests * 100).toFixed(2) + '%'
           : 'N/A'
       },
-      topUsedProxies: Array.from(this.stats.proxyStats.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 5)
-        .map(([idx, count]) => ({ index: idx, port: this.portStart + idx, count }))
+      topUsedProxies: proxyDetails
+        .sort((a, b) => ((b.success || 0) + (b.failed || 0)) - ((a.success || 0) + (a.failed || 0)))
+        .slice(0, 5),
+      badProxies: this.getBadProxies()
     };
   }
 }

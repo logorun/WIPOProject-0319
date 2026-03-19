@@ -1,7 +1,11 @@
 const { v4: uuidv4 } = require('uuid');
 const { taskDB } = require('../models/database');
 const { addTaskToQueue, getQueueStats } = require('../services/queueService');
+const { taskDispatcher } = require('../services/taskDispatcher');
 const { asyncHandler } = require('../middleware/errorHandler');
+const { Logger } = require('../utils/logger');
+
+const logger = new Logger('taskController');
 
 const taskController = {
   // 创建任务
@@ -63,8 +67,28 @@ const taskController = {
 
     await taskDB.create(task);
 
-    // 添加到队列
+    // 添加到Bull队列 (向后兼容现有Worker)
     await addTaskToQueue(taskId, task.trademarks, task.priority);
+
+    // 同时分发到taskDispatcher (支持多Worker架构)
+    try {
+      await taskDispatcher.enqueue({
+        id: taskId,
+        type: 'trademark-query',
+        data: {
+          trademarks: task.trademarks,
+          callbackUrl
+        },
+        priority: task.priority
+      });
+      logger.info('Task dispatched to multi-Worker queue', { taskId });
+    } catch (dispatchError) {
+      // taskDispatcher失败不影响主流程，Bull队列仍可工作
+      logger.warn('taskDispatcher enqueue failed, Bull queue will handle', {
+        taskId,
+        error: dispatchError.message
+      });
+    }
 
     // 计算预估时间
     const estimatedSeconds = task.trademarks.length * 35;
@@ -390,8 +414,27 @@ const taskController = {
 
     await taskDB.updateStatus(taskId, 'pending');
     
-    // Add task to queue so worker can start processing
+    // Add task to Bull queue (backward compatibility)
     await addTaskToQueue(taskId, task.trademarks, task.priority);
+
+    // Also dispatch to taskDispatcher (multi-Worker support)
+    try {
+      await taskDispatcher.enqueue({
+        id: taskId,
+        type: 'trademark-query',
+        data: {
+          trademarks: task.trademarks,
+          callbackUrl: task.callbackUrl
+        },
+        priority: task.priority
+      });
+      logger.info('Task re-dispatched to multi-Worker queue', { taskId });
+    } catch (dispatchError) {
+      logger.warn('taskDispatcher enqueue failed on start', {
+        taskId,
+        error: dispatchError.message
+      });
+    }
 
     res.json({
       success: true,

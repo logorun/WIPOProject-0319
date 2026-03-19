@@ -5,7 +5,7 @@ const API_BASE = window.location.origin;
 const API_KEY = 'logotestkey';
 
 // Mock Mode - Set to true for development/demo without backend
-const USE_MOCK = true;
+const USE_MOCK = false;
 
 // Mock Data Generator
 const MockData = {
@@ -224,12 +224,63 @@ async function refreshStatus() {
             MockData.simulateWorkerChange();
             data = MockData.getStatus();
         } else {
-            const response = await fetch(`${API_BASE}/api/v1/worker/status`, {
-                headers: { 'X-API-Key': API_KEY }
+            // 并行获取taskDispatcher状态和Master进程状态
+            const [dispatcherRes, masterRes] = await Promise.allSettled([
+                fetch(`${API_BASE}/api/v1/worker/status`, {
+                    headers: { 'X-API-Key': API_KEY }
+                }),
+                fetch(`${API_BASE}/api/v1/worker/master/status`, {
+                    headers: { 'X-API-Key': API_KEY }
+                })
+            ]);
+
+            // 解析taskDispatcher响应
+            let dispatcherData = { workers: [], queueLength: 0 };
+            if (dispatcherRes.status === 'fulfilled' && dispatcherRes.value.ok) {
+                const result = await dispatcherRes.value.json();
+                dispatcherData = result.success ? result.data : result;
+            }
+
+            // 解析Master进程响应
+            let masterData = { workers: [], isRunning: false };
+            if (masterRes.status === 'fulfilled' && masterRes.value.ok) {
+                const result = await masterRes.value.json();
+                masterData = result.success ? result.data : result;
+            }
+
+            // 合并数据 - 优先使用Master进程数据（更实时）
+            const masterWorkers = masterData.workers || [];
+            const dispatcherWorkers = dispatcherData.workers || [];
+
+            // 合并Worker数据
+            const workerMap = new Map();
+            dispatcherWorkers.forEach(w => workerMap.set(w.id, w));
+            masterWorkers.forEach(w => {
+                const existing = workerMap.get(w.id);
+                workerMap.set(w.id, { ...existing, ...w });
             });
 
-            if (!response.ok) throw new Error('Failed to fetch status');
-            data = await response.json();
+            data = {
+                running: masterData.isRunning || false,
+                queueLength: dispatcherData.queueLength || masterData.workerCount || 0,
+                processingCount: masterWorkers.filter(w => w.status === 'busy').length,
+                proxyCount: 253, // 从配置获取
+                processingSpeed: calculateProcessingSpeed(masterWorkers),
+                successCount: masterWorkers.reduce((sum, w) => sum + (w.tasksCompleted || 0), 0),
+                failCount: masterWorkers.reduce((sum, w) => sum + (w.errors || 0), 0),
+                totalTasks: masterWorkers.reduce((sum, w) => sum + (w.tasksCompleted || 0) + (w.errors || 0), 0),
+                workers: Array.from(workerMap.values()).map((w, i) => ({
+                    id: w.id || `worker-${i + 1}`,
+                    status: w.status === 'busy' ? 'running' : (w.status || 'idle'),
+                    pid: w.pid,
+                    processing: w.status === 'busy' ? 1 : 0,
+                    completed: w.tasksCompleted || 0,
+                    errors: w.errors || 0,
+                    progress: w.currentTask ? 50 : 0,
+                    currentTask: w.currentTask || null,
+                    load: w.status === 'busy' ? 75 : 0
+                }))
+            };
         }
 
         // Update global status cards
@@ -249,6 +300,9 @@ async function refreshStatus() {
                 ...w,
                 slotIndex: i + 1
             }));
+        } else if (data.running) {
+            // Master运行中但没有活跃Worker
+            state.workers = [];
         }
 
         renderWorkerSlots();
@@ -259,6 +313,15 @@ async function refreshStatus() {
         console.error('Error refreshing status:', error);
         document.getElementById('activeWorkers').textContent = '❌ 连接失败';
     }
+}
+
+// 计算处理速度
+function calculateProcessingSpeed(workers) {
+    if (!workers || workers.length === 0) return 0;
+    const totalCompleted = workers.reduce((sum, w) => sum + (w.tasksCompleted || 0), 0);
+    // 假设平均每个Worker运行5分钟
+    const avgRuntime = 5;
+    return Math.round(totalCompleted / (workers.length * avgRuntime));
 }
 
 // Render Worker Slots
@@ -324,6 +387,9 @@ async function confirmAddWorker() {
     }
 
     try {
+        // Generate unique worker ID
+        const workerId = `worker-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+        
         const response = await fetch(`${API_BASE}/api/v1/worker/add`, {
             method: 'POST',
             headers: {
@@ -331,9 +397,12 @@ async function confirmAddWorker() {
                 'X-API-Key': API_KEY
             },
             body: JSON.stringify({
-                config,
-                proxyStrategy,
-                concurrency: parseInt(concurrency)
+                workerId: workerId,
+                metadata: {
+                    config,
+                    proxyStrategy,
+                    concurrency: parseInt(concurrency)
+                }
             })
         });
 
@@ -577,13 +646,14 @@ async function loadWorkerLogs() {
             // Use mock data for development/demo
             logs = MockData.getLogs();
         } else {
-            const response = await fetch(`${API_BASE}/api/v1/worker/logs?limit=100`, {
+            // 使用聚合日志API获取所有Worker日志
+            const response = await fetch(`${API_BASE}/api/v1/worker/logs/aggregate?limit=100`, {
                 headers: { 'X-API-Key': API_KEY }
             });
 
             if (!response.ok) throw new Error('Failed to fetch logs');
             const data = await response.json();
-            logs = data.logs || [];
+            logs = data.data?.logs || data.logs || [];
         }
 
         state.logs = logs;
@@ -591,8 +661,9 @@ async function loadWorkerLogs() {
         updateLogWorkerFilter();
     } catch (error) {
         console.error('Error loading logs:', error);
-        document.getElementById('logsContainer').innerHTML =
-            '<div class="log-entry loading">加载日志失败</div>';
+        // 如果聚合API失败，回退到空日志显示
+        state.logs = [];
+        renderLogs();
     }
 }
 

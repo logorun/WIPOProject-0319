@@ -1,3 +1,23 @@
+/**
+ * HTML转义函数 - 防止XSS攻击
+ * @param {string} str - 需要转义的字符串
+ * @returns {string} 转义后的安全字符串
+ */
+const escapeHtml = (str) => {
+  if (!str) return '';
+  const htmlEntities = {
+    '&': '&',
+    '<': '<',
+    '>': '>',
+    '"': '"',
+    "'": ''',
+    '/': '/',
+    '`': '`',
+    '=': '='
+  };
+  return String(str).replace(/[&<>"'`=\/]/g, char => htmlEntities[char]);
+};
+
 class TaskDrawer {
   constructor() {
     this.drawer = null;
@@ -258,11 +278,75 @@ class TaskDrawer {
       const brandName = result.brandName || result.trademark || '未知商标';
       const queryStatus = result.queryStatus || 'error';
       const hasRecords = result.records && result.records.length > 0;
-      
+
+      // 错误类型映射 - 扩展到24种错误类型
+      const errorTypeMap = {
+        // 代理相关 (4种)
+        'PROXY_ERROR': { text: '代理失败', class: 'bg-orange-500/20 text-orange-400' },
+        'PROXY_CONNECTION_FAILED': { text: '代理连接失败', class: 'bg-orange-500/20 text-orange-400' },
+        'PROXY_TIMEOUT': { text: '代理超时', class: 'bg-yellow-500/20 text-yellow-400' },
+        'PROXY_BLOCKED': { text: '代理被封锁', class: 'bg-orange-500/20 text-orange-400' },
+        'PROXY_AUTH_FAILED': { text: '代理认证失败', class: 'bg-orange-500/20 text-orange-400' },
+        
+        // 超时相关 (3种)
+        'TIMEOUT_ERROR': { text: '访问超时', class: 'bg-yellow-500/20 text-yellow-400' },
+        'WEBSITE_TIMEOUT': { text: '网站响应超时', class: 'bg-yellow-500/20 text-yellow-400' },
+        'EXECUTION_TIMEOUT': { text: '执行超时', class: 'bg-yellow-500/20 text-yellow-400' },
+        'PAGE_LOAD_TIMEOUT': { text: '页面加载超时', class: 'bg-yellow-500/20 text-yellow-400' },
+        
+        // 验证码/反爬虫 (4种)
+        'CAPTCHA_ERROR': { text: '验证码挑战', class: 'bg-purple-500/20 text-purple-400' },
+        'CAPTCHA_DETECTED': { text: '检测到验证码', class: 'bg-purple-500/20 text-purple-400' },
+        'ANTIBOT_CHALLENGE': { text: '反爬虫挑战', class: 'bg-purple-500/20 text-purple-400' },
+        'RATE_LIMITED': { text: '请求频率受限', class: 'bg-purple-500/20 text-purple-400' },
+        'ACCESS_DENIED': { text: '访问被拒绝', class: 'bg-red-500/20 text-red-400' },
+        
+        // 解析错误 (3种)
+        'PARSER_ERROR': { text: '解析失败', class: 'bg-red-500/20 text-red-400' },
+        'PARSER_ELEMENT_NOT_FOUND': { text: '页面元素未找到', class: 'bg-red-500/20 text-red-400' },
+        'PARSER_STRUCTURE_CHANGED': { text: '页面结构已变更', class: 'bg-red-500/20 text-red-400' },
+        'PARSER_INVALID_FORMAT': { text: '数据格式无效', class: 'bg-red-500/20 text-red-400' },
+        
+        // WIPO网站错误 (3种)
+        'WIPO_ERROR': { text: 'WIPO错误', class: 'bg-red-500/20 text-red-400' },
+        'WIPO_ERROR_PAGE': { text: 'WIPO错误页面', class: 'bg-red-500/20 text-red-400' },
+        'WIPO_MAINTENANCE': { text: 'WIPO维护中', class: 'bg-yellow-500/20 text-yellow-400' },
+        'WIPO_NOT_FOUND': { text: 'WIPO未找到', class: 'bg-yellow-500/20 text-yellow-400' },
+        
+        // 浏览器错误 (3种)
+        'BROWSER_ERROR': { text: '浏览器错误', class: 'bg-red-500/20 text-red-400' },
+        'BROWSER_CRASH': { text: '浏览器崩溃', class: 'bg-red-500/20 text-red-400' },
+        'BROWSER_NOT_FOUND': { text: '浏览器未找到', class: 'bg-red-500/20 text-red-400' },
+        'BROWSER_EXECUTION_ERROR': { text: '浏览器执行错误', class: 'bg-red-500/20 text-red-400' },
+        
+        // 网络错误 (4种)
+        'NETWORK_ERROR': { text: '网络错误', class: 'bg-orange-500/20 text-orange-400' },
+        'DNS_ERROR': { text: 'DNS解析失败', class: 'bg-orange-500/20 text-orange-400' },
+        'CONNECTION_REFUSED': { text: '连接被拒绝', class: 'bg-orange-500/20 text-orange-400' },
+        'CONNECTION_RESET': { text: '连接被重置', class: 'bg-orange-500/20 text-orange-400' },
+        'NETWORK_UNREACHABLE': { text: '网络不可达', class: 'bg-orange-500/20 text-orange-400' },
+        
+        // 其他
+        'VALIDATION_ERROR': { text: '验证错误', class: 'bg-red-500/20 text-red-400' },
+        'CIRCUIT_BREAKER_ERROR': { text: '熔断器开启', class: 'bg-red-500/20 text-red-400' },
+        'UNKNOWN_ERROR': { text: '未知错误', class: 'bg-gray-500/20 text-gray-400' }
+      };
+
       let statusBadge, statusClass;
       if (queryStatus === 'error' || queryStatus === 'skipped') {
-        statusBadge = '失败';
-        statusClass = 'bg-red-500/20 text-red-400';
+        // 检查是否有详细错误类型
+        const errorType = result.errorType || result.error_type;
+        const errorCategory = result.errorCategory || result.error_category;
+        if (errorType && errorTypeMap[errorType]) {
+          statusBadge = errorTypeMap[errorType].text;
+          statusClass = errorTypeMap[errorType].class;
+        } else if (errorCategory) {
+          statusBadge = errorCategory;
+          statusClass = 'bg-red-500/20 text-red-400';
+        } else {
+          statusBadge = '失败';
+          statusClass = 'bg-red-500/20 text-red-400';
+        }
       } else if (queryStatus === 'not_found' || !hasRecords) {
         statusBadge = '无结果';
         statusClass = 'bg-yellow-500/20 text-yellow-400';
@@ -278,8 +362,8 @@ class TaskDrawer {
           <button class="w-full px-4 py-3 bg-slate-800/50 hover:bg-slate-800 transition flex items-center justify-between" onclick="drawer.toggleCard(${index})">
             <div class="flex items-center gap-3">
               <span class="text-slate-400">#${index + 1}</span>
-              <span class="text-white font-medium">${brandName}</span>
-              <span class="px-2 py-0.5 rounded text-xs ${statusClass}">${statusBadge}</span>
+              <span class="text-white font-medium">${escapeHtml(brandName)}</span>
+              <span class="px-2 py-0.5 rounded text-xs ${statusClass}">${escapeHtml(statusBadge)}</span>
             </div>
             <svg id="card-icon-${index}" class="w-5 h-5 text-slate-400 transform transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
@@ -303,7 +387,26 @@ class TaskDrawer {
     }
     
     if (result.queryStatus) {
-      parts.push(`<p class="text-slate-300 text-sm"><span class="text-slate-500">查询状态:</span> <span class="text-white">${result.queryStatus}</span></p>`);
+      parts.push(`<p class="text-slate-300 text-sm"><span class="text-slate-500">查询状态:</span> <span class="text-white">${escapeHtml(result.queryStatus)}</span></p>`);
+    }
+
+    // 显示错误详情
+    const errorType = result.errorType || result.error_type;
+    const errorCategory = result.errorCategory || result.error_category;
+    const errorDetails = result.errorDetails || result.error_details;
+    const proxyUsed = result.proxyUsed || result.proxy_used;
+
+    if (errorType) {
+      parts.push(`<p class="text-red-300 text-sm"><span class="text-slate-500">错误类型:</span> <span class="text-red-400">${escapeHtml(errorType)}</span></p>`);
+    }
+    if (errorCategory) {
+      parts.push(`<p class="text-red-300 text-sm"><span class="text-slate-500">错误分类:</span> <span class="text-red-400">${escapeHtml(errorCategory)}</span></p>`);
+    }
+    if (errorDetails) {
+      parts.push(`<p class="text-red-300 text-sm"><span class="text-slate-500">错误详情:</span> <span class="text-red-400">${escapeHtml(errorDetails)}</span></p>`);
+    }
+    if (proxyUsed) {
+      parts.push(`<p class="text-slate-300 text-sm"><span class="text-slate-500">使用代理:</span> <span class="text-white">${escapeHtml(proxyUsed)}</span></p>`);
     }
     
     if (result.fromCache !== undefined) {
@@ -331,7 +434,7 @@ class TaskDrawer {
     }
     
     if (result.error) {
-      parts.push(`<p class="text-red-400 text-sm mt-2"><span class="text-slate-500">错误信息:</span> ${result.error}</p>`);
+      parts.push(`<p class="text-red-400 text-sm mt-2"><span class="text-slate-500">错误信息:</span> ${escapeHtml(result.error)}</p>`);
     }
     
     if (result.records && result.records.length > 0) {
